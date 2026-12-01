@@ -35,6 +35,8 @@ from openquake.hazardlib.gsim.nz22.const import (
     periods,
     theta7s,
     theta8s,)
+from openquake.hazardlib.gsim.nz22.delatorre_2027_nl_site import (
+    get_f2_f3 as get_dlt27_f2_f3)
 from openquake.hazardlib.imt import PGA, SA
 
 
@@ -137,20 +139,29 @@ def _epistemic_adjustment_upper(C, ctx):
     return np.minimum(a, 0.8) + 0.15 * np.maximum(ctx.mag - 7.0, 0)
 
 
-def fs_SS14(C, pga_rock, ctx):
+def get_f2_f3(C, imt, vs30, nl_branch):
+    """
+    Returns the nonlinear site-term coefficients f2 and f3 (in g), either
+    the default Seyhan and Stewart (2014) ones (nl_branch=None) or the
+    revised de la Torre et al. (2027) ones for the given branch.
+    """
+    if nl_branch is not None:
+        return get_dlt27_f2_f3(nl_branch, imt, vs30)
+    # Nonlinear controlling parameter (equation 8)
+    f_2 = C["f4"] * (
+        np.exp(C["f5"] * (np.minimum(vs30, 760.0) - 360.0))
+        - np.exp(C["f5"] * 400.0))
+    return f_2, 0.1
+
+
+def fs_SS14(C, pgar, ctx, f_2, f_3):
     # The site-term is implemnted from Seyhan and Stewart (2014; EQS).
+    # pgar and f_3 are in g (Gail's GMM is in cm/s^2, see compute)
     Vs_ref = 760.0
     flin = ctx.vs30 / Vs_ref
     flin[ctx.vs30 > C["Vc"]] = C["Vc"] / Vs_ref
     flin_func = C["c"] * np.log(flin)
-
-    v_s = np.copy(ctx.vs30)
-    v_s[ctx.vs30 > 760.0] = 760.0
-    f_1 = 0.0
-    f_3 = 0.1 * 981.0  # In Gail's model the GMM is in cm/s^2.
-    # Nonlinear controlling parameter (equation 8)
-    f_2 = C["f4"] * (np.exp(C["f5"] * (v_s - 360.0)) - np.exp(C["f5"] * 400.0))
-    fnl = f_1 + f_2 * np.log((pga_rock + f_3) / f_3)
+    fnl = f_2 * np.log((pgar + f_3) / f_3)
     return flin_func + fnl
 
 
@@ -171,15 +182,15 @@ def get_stddevs(suffix, C):
     return [C["sigma_" + suffix], C["Be_" + suffix], intra_e_sigma]
 
 
-def get_nonlinear_stddevs(suffix, C, C_PGA, imt, pga_rock, vs30):
+def get_nonlinear_stddevs(suffix, C, C_PGA, imt, pgar, vs30, f2, f3):
     """
     Get the nonlinear tau and phi terms for Gail's model. For this
     implementation, I using the between-event and within-event
     correlation from AG20. Note that the Gail's nonlinear soil
     response term is identical to Seyhan and Stewart (2014) model.
+    pgar and f3 are in g.
     """
     period = imt.period
-    pgar = pga_rock / 981.0
     # Linear Tau
     tau_lin = C["Be_" + suffix] * np.ones(vs30.shape)
     tau_lin_pga = C_PGA["Be_" + suffix] * np.ones(vs30.shape)
@@ -203,11 +214,6 @@ def get_nonlinear_stddevs(suffix, C, C_PGA, imt, pga_rock, vs30):
     else:
         rhoW = rho_W_itp(np.log(period))
         rhoB = rho_B_itp(np.log(period))
-
-    f2 = C["f4"] * (
-        np.exp(C["f5"] * (np.minimum(vs30, 760.0) - 360.0))
-        - np.exp(C["f5"] * (760.0 - 360.0)))
-    f3 = 0.1
 
     partial_f_pga = f2 * pgar / (pgar + f3)
     partial_f_pga = partial_f_pga * np.ones(vs30.shape)
@@ -296,13 +302,18 @@ class Atkinson2022Crust(GMPE):
     # define constant parameters
     suffix = "crust"
 
-    def __init__(self, epistemic="Central", modified_sigma=False):
+    def __init__(self, epistemic="Central", modified_sigma=False,
+                 nl_branch=None):
         """
         Aditional parameter for epistemic central,
         lower and upper bounds.
+        nl_branch: None for the default Seyhan and Stewart (2014)
+        nonlinear site term, or "lower", "mean", "upper" for the revised
+        de la Torre et al. (2027) coefficients.
         """
         self.epistemic = epistemic
         self.modified_sigma = modified_sigma
+        self.nl_branch = nl_branch
 
     def compute(self, ctx: np.recarray, imts, mean, sig, tau, phi):
         trt = self.DEFINED_FOR_TECTONIC_REGION_TYPE
@@ -311,16 +322,18 @@ class Atkinson2022Crust(GMPE):
             get_backarc_term(trt, PGA(), ctx))
         # Here the backarc term is applied as multiplication because the
         # pga_rock is in linear space not in log space
+        pgar = pga_rock / 981.0  # cm/s^2 to g
 
         for m, imt in enumerate(imts):
             C = self.COEFFS[imt]
+            f2, f3 = get_f2_f3(C, imt, ctx.vs30, self.nl_branch)
 
             # compute mean
             mean[m] = (
                 _fmag(self.suffix, C, ctx.mag)
                 + _fz_ha18(C, ctx)
                 + _fgamma(self.suffix, C, ctx)
-                + fs_SS14(C, pga_rock, ctx)
+                + fs_SS14(C, pgar, ctx, f2, f3)
                 + get_backarc_term(trt, imt, ctx))
 
             mean[m] = mean[m] - np.log(981.0)  # Convert the cm/s^2 to g.
@@ -353,7 +366,7 @@ class Atkinson2022Crust(GMPE):
             # Aleatory Uncertainty terms.
             if self.modified_sigma:
                 sig[m], tau[m], phi[m] = get_nonlinear_stddevs(
-                    self.suffix, C, C_PGA, imt, pga_rock, ctx.vs30)
+                    self.suffix, C, C_PGA, imt, pgar, ctx.vs30, f2, f3)
             else:
                 sig[m], tau[m], phi[m] = get_stddevs(self.suffix, C)
 

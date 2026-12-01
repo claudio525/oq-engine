@@ -57,6 +57,8 @@ from openquake.hazardlib.gsim.nz22.const import (
     periods,
     theta7s,
     theta8s,)
+from openquake.hazardlib.gsim.nz22.delatorre_2027_nl_site import (
+    get_f2_f3 as get_dlt27_f2_f3)
 from openquake.hazardlib.gsim.parker_2020 import (
     ParkerEtAl2020SInter,
     _c0,
@@ -68,25 +70,29 @@ from openquake.hazardlib.gsim.parker_2020 import (
     CONSTANTS,)
 
 
-def _non_linear_term(C, imt, vs30, fp, fm, c0, fd=0):
+def get_f2_f3(C, imt, vs30, nl_branch):
+    """
+    Returns the nonlinear site-term coefficients f2 and f3 (in g), either
+    the default Parker et al. (2020) ones (nl_branch=None) or the
+    revised de la Torre et al. (2027) ones for the given branch.
+    """
+    if nl_branch is not None:
+        return get_dlt27_f2_f3(nl_branch, imt, vs30)
+    f2 = C["f4"] * (
+        np.exp(
+            C["f5"]
+            * (np.minimum(vs30, CONSTANTS["vref_fnl"]) - CONSTANTS["Vb"]))
+        - math.exp(C["f5"] * (CONSTANTS["vref_fnl"] - CONSTANTS["Vb"])))
+    return f2, CONSTANTS["f3"]
+
+
+def _non_linear_term(pgar, f2, f3):
     """
     Non-linear site term. The hard coded fnl = 0 for T >=3 is removed
     in the NZ version of the model (personal communication with
     Grace).
     """
-    # fd for slab only
-    pgar = np.exp(fp + fm + c0 + fd)
-
-    fnl = (
-        C["f4"]
-        * (
-            np.exp(
-                C["f5"]
-                * (np.minimum(vs30, CONSTANTS["vref_fnl"]) - CONSTANTS["Vb"]))
-            - math.exp(C["f5"] * (CONSTANTS["vref_fnl"] - CONSTANTS["Vb"])))
-        * np.log((pgar + CONSTANTS["f3"]) / CONSTANTS["f3"]))
-
-    return fnl
+    return f2 * np.log((pgar + f3) / f3)
 
 
 def get_stddevs(C, rrup, vs30):
@@ -129,7 +135,7 @@ def get_stddevs(C, rrup, vs30):
     return [np.sqrt(C["Tau"] ** 2 + phi_tot**2), C["Tau"], phi_tot]
 
 
-def get_nonlinear_stddevs(C, C_PGA, imt, pgar, rrup, vs30):
+def get_nonlinear_stddevs(C, C_PGA, imt, pgar, rrup, vs30, f2, f3):
     """
     This NZ specific modification. Get the nonlinear tau and phi terms
     for Parker's model.  This routine is based upon Peter Stafford
@@ -179,13 +185,6 @@ def get_nonlinear_stddevs(C, C_PGA, imt, pgar, rrup, vs30):
     else:
         rhoW = rho_W_itp(np.log(period))
         rhoB = rho_B_itp(np.log(period))
-
-    f2 = C["f4"] * (
-        np.exp(
-            C["f5"]
-            * (np.minimum(vs30, CONSTANTS["vref_fnl"]) - CONSTANTS["Vb"]))
-        - math.exp(C["f5"] * (CONSTANTS["vref_fnl"] - CONSTANTS["Vb"])))
-    f3 = CONSTANTS["f3"]
 
     partial_f_pga = f2 * pgar / (pgar + f3)
     partial_f_pga = partial_f_pga * np.ones(vs30.shape)
@@ -291,15 +290,20 @@ class NZNSHM2022_ParkerEtAl2020SInter(ParkerEtAl2020SInter):
         basin=None,
         sigma_mu_epsilon=0.0,
         modified_sigma=False,
+        nl_branch=None,
     ):
         """
         Enable setting regions to prevent messy overriding
         and code duplication.
+        nl_branch: None for the default nonlinear site term, or "lower",
+        "mean", "upper" for the revised de la Torre et al. (2027)
+        coefficients.
         """
         super().__init__(
             region=region, saturation_region=saturation_region, basin=basin,
             sigma_mu_epsilon=sigma_mu_epsilon)
         self.modified_sigma = modified_sigma
+        self.nl_branch = nl_branch
 
     def compute(self, ctx: np.recarray, imts, mean, sig, tau, phi):
         """
@@ -338,8 +342,10 @@ class NZNSHM2022_ParkerEtAl2020SInter(ParkerEtAl2020SInter):
             fd_pga = _depth_scaling(trt, C_PGA, ctx)
             fb = _get_basin_term(C, ctx, self.region, imt, self.basin)
             flin = _linear_amplification(self.region, C, ctx.vs30)
-            fnl = _non_linear_term(
-                C, imt, ctx.vs30, fp_pga, fm_pga, c0_pga, fd_pga)
+            # the backarc correction is already applied in fp_pga
+            pgar = np.exp(fp_pga + fm_pga + c0_pga + fd_pga)
+            f2, f3 = get_f2_f3(C, imt, ctx.vs30, self.nl_branch)
+            fnl = _non_linear_term(pgar, f2, f3)
             fba = get_backarc_term(
                 trt, imt, ctx
             )  # backarc correction factor from BC Hydro at individual period
@@ -355,11 +361,8 @@ class NZNSHM2022_ParkerEtAl2020SInter(ParkerEtAl2020SInter):
             # The default sigma is modified sigma that accounts for
             # soil nonlinearity
             if self.modified_sigma:
-                pgar = np.exp(
-                    fp_pga + fm_pga + c0_pga + fd_pga
-                )  # the backarc correction is already applied in f_pga
                 sig[m], tau[m], phi[m] = get_nonlinear_stddevs(
-                    C, C_PGA, imt, pgar, ctx.rrup, ctx.vs30)
+                    C, C_PGA, imt, pgar, ctx.rrup, ctx.vs30, f2, f3)
             else:
                 sig[m], tau[m], phi[m] = get_stddevs(C, ctx.rrup, ctx.vs30)
 
