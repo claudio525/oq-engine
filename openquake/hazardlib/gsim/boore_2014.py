@@ -27,7 +27,7 @@ from openquake.baselib.general import CallableDict
 from openquake.hazardlib.gsim.base import GMPE, CoeffsTable, add_alias
 from openquake.hazardlib.gsim.abrahamson_2014 import get_epistemic_sigma
 from openquake.hazardlib.gsim.nz22.delatorre_2027_nl_site import (
-    get_f2_f3 as get_dlt27_f2_f3)
+    get_nl_site_term as get_dlt27_nl_site_term)
 from openquake.hazardlib import const
 from openquake.hazardlib.imt import PGA, PGV, SA
 from openquake.hazardlib.gsim.utils_usgs_basin_scaling import \
@@ -192,14 +192,13 @@ def _get_magnitude_scaling_term(sof, C, ctx):
     return _get_style_of_faulting_term(C, ctx) + mag_term
 
 
-def _get_nonlinear_site_term(C, vs30, pga_rock, f2_f3=None):
+def _get_nonlinear_site_term(C, vs30, pga_rock, nl_branch=None, imt=None):
     """
-    Returns the nonlinear site scaling term (equation 7). If f2_f3 is
-    given, it replaces the default (f2, f3) coefficients, with f3 in g.
+    Returns the nonlinear site scaling term (equation 7), or the
+    de la Torre et al. (2027) term if nl_branch is given.
     """
-    if f2_f3 is not None:
-        f_2, f_3 = f2_f3
-        return CONSTS["f1"] + f_2 * np.log((pga_rock + f_3) / f_3)
+    if nl_branch is not None:
+        return get_dlt27_nl_site_term(nl_branch, imt, vs30, pga_rock)[0]
     v_s = np.copy(vs30)
     v_s[vs30 > 760.] = 760.
     # Nonlinear controlling parameter (equation 8)
@@ -259,13 +258,13 @@ def _get_pga_on_rock(kind, region, sof, C, ctx):
 
 
 def _get_site_scaling(kind, region, C, pga_rock, ctx, imt, rjb,
-                      usgs_bs=False, cy=False, f2_f3=None):
+                      usgs_bs=False, cy=False, nl_branch=None):
     """
     Returns the site-scaling term (equation 5), broken down into a
     linear scaling, a nonlinear scaling and a basin scaling term
     """
     flin = _get_linear_site_term(C, ctx.vs30)
-    fnl = _get_nonlinear_site_term(C, ctx.vs30, pga_rock, f2_f3)
+    fnl = _get_nonlinear_site_term(C, ctx.vs30, pga_rock, nl_branch, imt)
     if kind == 'stewart':
         fbd = 0.  # there is no basin term in the Stewart models
     else:
@@ -346,7 +345,7 @@ class BooreEtAl2014(GMPE):
         self.sigma_mu_epsilon = sigma_mu_epsilon
         self.usgs_basin_scaling = usgs_basin_scaling
         self.cybershake_basin_adj = cybershake_basin_adj
-        # None for the default nonlinear site term, or "lower", "mean",
+        # None for the default nonlinear site term, or "lower", "central",
         # "upper" for the NZ de la Torre et al. (2027) coefficients
         self.nl_branch = nl_branch
 
@@ -368,15 +367,13 @@ class BooreEtAl2014(GMPE):
             C = self.COEFFS[imt]
             pga_rock = _get_pga_on_rock(
                 self.kind, self.region, self.sof, C_PGA, ctx)
-            f2_f3 = (None if self.nl_branch is None else
-                     get_dlt27_f2_f3(self.nl_branch, imt, ctx.vs30))
             mean[m] = (
                 _get_magnitude_scaling_term(self.sof, C, ctx) +
                 _get_path_scaling(self.kind, self.region, C, ctx) +
                 _get_site_scaling(self.kind, self.region,
                                   C, pga_rock, ctx, imt, ctx.rjb,
                                   self.usgs_basin_scaling,
-                                  self.cybershake_basin_adj, f2_f3))
+                                  self.cybershake_basin_adj, self.nl_branch))
             if self.sigma_mu_epsilon:
                 mean[m] += (self.sigma_mu_epsilon*get_epistemic_sigma(ctx))
             sig[m], tau[m], phi[m] = _get_stddevs(self.kind, C, ctx)

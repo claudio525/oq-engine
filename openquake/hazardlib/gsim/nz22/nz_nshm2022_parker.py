@@ -58,7 +58,7 @@ from openquake.hazardlib.gsim.nz22.const import (
     theta7s,
     theta8s,)
 from openquake.hazardlib.gsim.nz22.delatorre_2027_nl_site import (
-    get_f2_f3 as get_dlt27_f2_f3)
+    get_nl_site_term as get_dlt27_nl_site_term)
 from openquake.hazardlib.gsim.parker_2020 import (
     ParkerEtAl2020SInter,
     _c0,
@@ -70,29 +70,23 @@ from openquake.hazardlib.gsim.parker_2020 import (
     CONSTANTS,)
 
 
-def get_f2_f3(C, imt, vs30, nl_branch):
+def _non_linear_term(C, imt, vs30, pgar, nl_branch):
     """
-    Returns the nonlinear site-term coefficients f2 and f3 (in g), either
-    the default Parker et al. (2020) ones (nl_branch=None) or the
-    revised de la Torre et al. (2027) ones for the given branch.
+    Non-linear site term ln F_NL and its derivative d ln F_NL / d ln PGAr,
+    either the default Parker et al. (2020) term (nl_branch=None) or the
+    revised de la Torre et al. (2027) term for the given branch. The hard
+    coded fnl = 0 for T >=3 is removed in the NZ version of the model
+    (personal communication with Grace).
     """
     if nl_branch is not None:
-        return get_dlt27_f2_f3(nl_branch, imt, vs30)
+        return get_dlt27_nl_site_term(nl_branch, imt, vs30, pgar)
     f2 = C["f4"] * (
         np.exp(
             C["f5"]
             * (np.minimum(vs30, CONSTANTS["vref_fnl"]) - CONSTANTS["Vb"]))
         - math.exp(C["f5"] * (CONSTANTS["vref_fnl"] - CONSTANTS["Vb"])))
-    return f2, CONSTANTS["f3"]
-
-
-def _non_linear_term(pgar, f2, f3):
-    """
-    Non-linear site term. The hard coded fnl = 0 for T >=3 is removed
-    in the NZ version of the model (personal communication with
-    Grace).
-    """
-    return f2 * np.log((pgar + f3) / f3)
+    f3 = CONSTANTS["f3"]
+    return f2 * np.log((pgar + f3) / f3), f2 * pgar / (pgar + f3)
 
 
 def get_stddevs(C, rrup, vs30):
@@ -135,7 +129,7 @@ def get_stddevs(C, rrup, vs30):
     return [np.sqrt(C["Tau"] ** 2 + phi_tot**2), C["Tau"], phi_tot]
 
 
-def get_nonlinear_stddevs(C, C_PGA, imt, pgar, rrup, vs30, f2, f3):
+def get_nonlinear_stddevs(C, C_PGA, imt, rrup, vs30, partial_f_pga):
     """
     This NZ specific modification. Get the nonlinear tau and phi terms
     for Parker's model.  This routine is based upon Peter Stafford
@@ -186,7 +180,6 @@ def get_nonlinear_stddevs(C, C_PGA, imt, pgar, rrup, vs30, f2, f3):
         rhoW = rho_W_itp(np.log(period))
         rhoB = rho_B_itp(np.log(period))
 
-    partial_f_pga = f2 * pgar / (pgar + f3)
     partial_f_pga = partial_f_pga * np.ones(vs30.shape)
 
     # nonlinear variance components
@@ -296,8 +289,7 @@ class NZNSHM2022_ParkerEtAl2020SInter(ParkerEtAl2020SInter):
         Enable setting regions to prevent messy overriding
         and code duplication.
         nl_branch: None for the default nonlinear site term, or "lower",
-        "mean", "upper" for the revised de la Torre et al. (2027)
-        coefficients.
+        "central", "upper" for the revised de la Torre et al. (2027) term.
         """
         super().__init__(
             region=region, saturation_region=saturation_region, basin=basin,
@@ -344,8 +336,8 @@ class NZNSHM2022_ParkerEtAl2020SInter(ParkerEtAl2020SInter):
             flin = _linear_amplification(self.region, C, ctx.vs30)
             # the backarc correction is already applied in fp_pga
             pgar = np.exp(fp_pga + fm_pga + c0_pga + fd_pga)
-            f2, f3 = get_f2_f3(C, imt, ctx.vs30, self.nl_branch)
-            fnl = _non_linear_term(pgar, f2, f3)
+            fnl, dfnl = _non_linear_term(
+                C, imt, ctx.vs30, pgar, self.nl_branch)
             fba = get_backarc_term(
                 trt, imt, ctx
             )  # backarc correction factor from BC Hydro at individual period
@@ -362,7 +354,7 @@ class NZNSHM2022_ParkerEtAl2020SInter(ParkerEtAl2020SInter):
             # soil nonlinearity
             if self.modified_sigma:
                 sig[m], tau[m], phi[m] = get_nonlinear_stddevs(
-                    C, C_PGA, imt, pgar, ctx.rrup, ctx.vs30, f2, f3)
+                    C, C_PGA, imt, ctx.rrup, ctx.vs30, dfnl)
             else:
                 sig[m], tau[m], phi[m] = get_stddevs(C, ctx.rrup, ctx.vs30)
 
