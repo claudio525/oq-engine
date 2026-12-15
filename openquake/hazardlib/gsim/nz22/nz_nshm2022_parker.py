@@ -294,6 +294,10 @@ class NZNSHM2022_ParkerEtAl2020SInter(ParkerEtAl2020SInter):
         super().__init__(
             region=region, saturation_region=saturation_region, basin=basin,
             sigma_mu_epsilon=sigma_mu_epsilon)
+        if not isinstance(modified_sigma, bool):
+            # a quoted TOML value ("false") arrives as a truthy string
+            raise TypeError("modified_sigma must be a Boolean, got %r"
+                            % (modified_sigma,))
         self.modified_sigma = modified_sigma
         self.nl_branch = nl_branch
 

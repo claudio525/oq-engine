@@ -312,6 +312,10 @@ class Atkinson2022Crust(GMPE):
         de la Torre et al. (2027) term.
         """
         self.epistemic = epistemic
+        if not isinstance(modified_sigma, bool):
+            # a quoted TOML value ("false") arrives as a truthy string
+            raise TypeError("modified_sigma must be a Boolean, got %r"
+                            % (modified_sigma,))
         self.modified_sigma = modified_sigma
         self.nl_branch = nl_branch
 

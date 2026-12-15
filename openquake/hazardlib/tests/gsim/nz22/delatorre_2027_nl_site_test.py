@@ -93,6 +93,12 @@ class DelaTorre2027NLSiteTestCase(unittest.TestCase):
         with self.assertRaises(KeyError):
             get_nl_site_term("mean", PGA(), [175.], np.array([0.1]))
 
+    def test_modified_sigma_bool(self):
+        # a quoted "false" in a logic tree file is a truthy string
+        for cls in (Atkinson2022Crust, NZNSHM2022_ParkerEtAl2020SSlab):
+            with self.assertRaises(TypeError):
+                cls(modified_sigma="false")
+
     def test_branch_difference(self):
         # only the NL term differs between branches, so the difference in
         # ln(mean) must equal 2 d ln(1 + PGAr / s), with PGAr the GMM's
